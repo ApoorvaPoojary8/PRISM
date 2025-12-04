@@ -1,193 +1,400 @@
+// src/controllers/complaintController.js
 import pool from "../config/db.js";
 import { sendMail } from "../utils/mailer.js";
+import { Parser } from "json2csv";
 
 /* =====================================================
-   📍 1. CREATE COMPLAINT (Student)
+   CREATE COMPLAINT
 ===================================================== */
+// controllers/complaintController.js
+
 export const createComplaint = async (req, res) => {
   try {
-    // ✅ Ensure token decoded user exists
-    if (!req.user || !req.user.id) {
-      console.warn("🚨 Missing user info in request (token issue)");
-      return res.status(401).json({ message: "Unauthorized or invalid token" });
-    }
+    const user_id = req.user.id; // student id
+    const { category, description } = req.body;
 
-    const { title, description } = req.body;
-    const user_id = req.user.id;
-
-    if (!title || !description) {
-      return res.status(400).json({ message: "Title and description are required." });
-    }
-
-    console.log(`🧩 Complaint creation request by user ${user_id}:`, { title, description });
-
-    const [result] = await pool.query(
-      "INSERT INTO complaints (user_id, title, description) VALUES (?, ?, ?)",
-      [user_id, title, description]
-    );
-
-    const [rows] = await pool.query("SELECT * FROM complaints WHERE id = ?", [result.insertId]);
-
-    console.log(`✅ Complaint #${result.insertId} created by user_id=${user_id}`);
-    return res.status(201).json(rows[0]);
-  } catch (err) {
-    console.error("❌ Error creating complaint:", err);
-    return res.status(500).json({ message: "Server error while creating complaint." });
-  }
-};
-
-/* =====================================================
-   📍 2. GET MY COMPLAINTS (Student)
-===================================================== */
-export const getMyComplaints = async (req, res) => {
-  try {
-    if (!req.user?.id) {
-      return res.status(401).json({ message: "Unauthorized user" });
-    }
-
-    const user_id = req.user.id;
-
-    const [rows] = await pool.query(
-      "SELECT * FROM complaints WHERE user_id = ? ORDER BY created_at DESC",
+    // Get student block & room (hostel removed)
+    const [[userRow]] = await pool.query(
+      "SELECT block, room FROM users WHERE id = ?",
       [user_id]
     );
 
-    console.log(`📋 Retrieved ${rows.length} complaints for user_id=${user_id}`);
+    if (!userRow) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    const userBlock = userRow.block || null;
+    const userRoom = userRow.room || null;
+
+    // Image handling
+    const image_url = req.file ? req.file.filename : null;
+
+
+    // Insert complaint (REMOVED hostel field)
+    const [result] = await pool.query(
+      `INSERT INTO complaints 
+      (user_id, category, description, block, room, image_url, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'pending', NOW())`,
+      [user_id, category, description, userBlock, userRoom, image_url]
+    );
+
+    return res.status(200).json({
+      message: "Complaint submitted successfully",
+      complaintId: result.insertId,
+    });
+
+  } catch (error) {
+    console.error("❌ Error creating complaint:", error);
+    res.status(500).json({ message: "Server error creating complaint" });
+  }
+};
+
+
+
+/* =====================================================
+   GET MY COMPLAINTS (Student)
+===================================================== */
+export const getMyComplaints = async (req, res) => {
+  try {
+    const user_id = req.user?.id;
+    if (!user_id) return res.status(401).json({ message: "Unauthorized" });
+
+    const [rows] = await pool.query(
+      `SELECT 
+         id, block, room, category, description, status, remark,
+         CONCAT('http://localhost:5000/uploads/', COALESCE(c.image_url, '')) AS image_url,
+         created_at, updated_at
+       FROM complaints
+       WHERE user_id = ?
+       ORDER BY created_at DESC`,
+      [user_id]
+    );
+
     return res.json(rows);
   } catch (err) {
-    console.error("❌ Error fetching student complaints:", err);
-    return res.status(500).json({ message: "Server error while fetching complaints." });
+    console.error("❌ Error fetching user complaints:", err);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
 /* =====================================================
-   📍 3. GET ALL COMPLAINTS (Role Based)
+   GET ALL COMPLAINTS
 ===================================================== */
 export const getAllComplaints = async (req, res) => {
   try {
     const role = req.user?.role;
     const userId = req.user?.id;
-
-    if (!role) {
-      return res.status(401).json({ message: "Unauthorized or invalid token" });
-    }
-
+    if (!role) return res.status(401).json({ message: "Unauthorized" });
+    await pool.query(`
+      UPDATE complaints
+      SET status = 'Escalated'
+      WHERE status = 'pending' AND created_at < NOW() - INTERVAL 3 DAY
+    `);
     let query = "";
     let values = [];
 
     if (role === "student") {
       query = `
-        SELECT c.*, u.name AS student_name, u.email AS student_email
+        SELECT 
+          c.id, c.block, c.room,c.category, c.description,
+          c.status, c.remark, c.resolved_date,
+          CONCAT('http://localhost:5000/uploads/', COALESCE(c.image_url, '')) AS image_url,
+          c.created_at,
+          u.name AS student_name, u.email AS student_email,
+          u.block AS student_block, u.room AS student_room
         FROM complaints c
         JOIN users u ON c.user_id = u.id
         WHERE c.user_id = ?
         ORDER BY c.created_at DESC
       `;
       values = [userId];
-    } else if (role === "warden") {
+    }
+
+    else if (["warden", "chief_warden", "admin"].includes(role)) {
       query = `
-        SELECT c.*, u.name AS student_name, u.email AS student_email
+        SELECT
+          c.id, c.block, c.room,c.category, c.description,
+          c.status, c.remark, c.resolved_date, c.created_at,
+          CONCAT('http://localhost:5000/uploads/', COALESCE(c.image_url, '')) AS image_url,
+          u.name AS student_name, u.email AS student_email,
+          u.block AS student_block, u.room AS student_room
         FROM complaints c
         JOIN users u ON c.user_id = u.id
         ORDER BY c.created_at DESC
       `;
-    } else if (role === "chief_warden" || role === "admin") {
-      query = `
-        SELECT c.*, u.name AS student_name, u.email AS student_email
-        FROM complaints c
-        JOIN users u ON c.user_id = u.id
-        WHERE c.status = 'Pending'
-        AND TIMESTAMPDIFF(DAY, c.created_at, NOW()) > 3
-        ORDER BY c.created_at DESC
-      `;
-    } else {
+    }
+
+    else {
       return res.status(403).json({ message: "Unauthorized role" });
     }
 
     const [rows] = await pool.query(query, values);
-
-    // 🔹 Auto mark as "Escalated" for complaints older than 3 days
-    const now = new Date();
-    for (const c of rows) {
-      if (c.status === "Pending" && c.created_at) {
-        const diffDays = (now - new Date(c.created_at)) / (1000 * 60 * 60 * 24);
-        if (diffDays > 3) {
-          await pool.query("UPDATE complaints SET status = 'Escalated' WHERE id = ?", [c.id]);
-        }
-      }
-    }
-
-    console.log(`📦 Role=${role} retrieved ${rows.length} complaints`);
     return res.json(rows);
   } catch (err) {
-    console.error("❌ Error fetching all complaints:", err);
-    return res.status(500).json({ message: "Server error while fetching complaints." });
+    console.error("❌ Error fetching complaints:", err);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
 /* =====================================================
-   📍 4. UPDATE STATUS (Warden/Admin)
-===================================================== */
-export const updateComplaintStatus = async (req, res) => {
-  try {
-    const complaintId = req.params.id;
-    const { status, remark } = req.body;
-
-    await pool.query("UPDATE complaints SET status = ?, remark = ? WHERE id = ?", [
-      status || "Pending",
-      remark || null,
-      complaintId,
-    ]);
-
-    const [[updated]] = await pool.query(
-      `SELECT c.*, u.email AS student_email, u.name AS student_name
-       FROM complaints c JOIN users u ON c.user_id = u.id WHERE c.id = ?`,
-      [complaintId]
-    );
-
-    // ✅ Send notification if resolved
-    if (status === "Resolved") {
-      const subject = `Your complaint #${updated.id} has been resolved`;
-      const html = `
-        <p>Hi ${updated.student_name},</p>
-        <p>Your complaint "<b>${updated.title}</b>" has been marked <b>Resolved</b>.</p>
-        <p><b>Remark:</b> ${remark || "—"}</p>
-        <p>Thank you,<br/>PRISM Team</p>
-      `;
-      try {
-        await sendMail({ to: updated.student_email, subject, html });
-      } catch (mailErr) {
-        console.error("Mail send error:", mailErr);
-      }
-    }
-
-    console.log(`✅ Complaint #${complaintId} updated to status=${status}`);
-    const [rows] = await pool.query("SELECT * FROM complaints WHERE id = ?", [complaintId]);
-    return res.json(rows[0]);
-  } catch (err) {
-    console.error("❌ Error updating complaint:", err);
-    return res.status(500).json({ message: "Server error while updating complaint." });
-  }
-};
-
-/* =====================================================
-   📍 5. GET SINGLE COMPLAINT BY ID
+   GET SINGLE COMPLAINT BY ID
 ===================================================== */
 export const getComplaintById = async (req, res) => {
   try {
     const id = req.params.id;
-    const [rows] = await pool.query(
-      `SELECT c.*, u.name AS student_name, u.email AS student_email
-       FROM complaints c JOIN users u ON c.user_id = u.id WHERE c.id = ?`,
+    const [[row]] = await pool.query(
+      `SELECT 
+         c.id, c.block, c.room,
+         c.category, c.description, c.status, c.remark, c.resolved_date,
+         CONCAT('http://localhost:5000/uploads/', COALESCE(c.image_url, '')) AS image_url,
+         c.created_at,
+         u.name AS student_name, u.email AS student_email,
+         u.room AS student_room, u.block AS student_block
+       FROM complaints c
+       JOIN users u ON c.user_id = u.id
+       WHERE c.id = ?`,
       [id]
     );
 
-    if (rows.length === 0)
-      return res.status(404).json({ message: "Complaint not found" });
-
-    return res.json(rows[0]);
+    if (!row) return res.status(404).json({ message: "Complaint not found" });
+    return res.json(row);
   } catch (err) {
     console.error("❌ Error fetching complaint by ID:", err);
-    return res.status(500).json({ message: "Server error while fetching complaint." });
+    return res.status(500).json({ message: "Server error" });
+  }
+};
+
+/* =====================================================
+   GET RESOLVED COMPLAINTS
+===================================================== */
+export const getResolvedComplaints = async (req, res) => {
+  try {
+    const role = req.user?.role;
+    if (!role) return res.status(401).json({ message: "Unauthorized" });
+
+    const query = `
+      SELECT
+        c.id,
+        c.block,
+        c.room,
+        c.category,
+        c.description,
+        c.status,
+        c.remark,
+        c.resolved_date,
+        c.created_at,
+        CONCAT('http://localhost:5000/uploads/', COALESCE(c.image_url, '')) AS image_url,
+        u.email AS student_email,
+        u.block AS student_block,
+        u.room AS student_room
+      FROM complaints c
+      JOIN users u ON c.user_id = u.id
+      WHERE c.status = 'resolved'
+      ORDER BY c.updated_at DESC
+    `;
+
+    const [rows] = await pool.query(query);
+    return res.json(rows);
+  } catch (err) {
+    console.error("❌ Error fetching resolved complaints:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+};
+
+
+/* =====================================================
+   NOTIFY WARDEN
+===================================================== */
+export const notifyWarden = async (req, res) => {
+  try {
+    const { complaintId } = req.body;
+    if (!complaintId)
+      return res.status(400).json({ message: "Complaint ID required" });
+
+    // Fetch complaint with all important fields
+    const [[complaint]] = await pool.query(
+      "SELECT category, description, block, room, created_at FROM complaints WHERE id = ?",
+      [complaintId]
+    );
+
+    if (!complaint)
+      return res.status(404).json({ message: "Complaint not found" });
+
+    // Fetch all warden emails
+    const [wardens] = await pool.query(
+      "SELECT email FROM users WHERE role='warden'"
+    );
+
+    // Email content for warden
+    const emailHTML = `
+      <h3>Complaint #${complaintId} Needs Immediate Attention</h3>
+      <p><strong>Category:</strong> ${complaint.category}</p>
+      <p><strong>Description:</strong> ${complaint.description}</p>
+      <p><strong>Block:</strong> ${complaint.block}</p>
+      <p><strong>Room:</strong> ${complaint.room}</p>
+      <p><strong>Reported At:</strong> ${new Date(
+      complaint.created_at
+    ).toLocaleString()}</p>
+      <hr>
+      <p style="color:red;"><strong>This complaint requires action.</strong></p>
+    `;
+
+    // Send to each warden
+    for (const w of wardens) {
+      await sendMail({
+        to: w.email,
+        subject: `🚨 Complaint #${complaintId} Requires Attention`,
+        html: emailHTML,
+      });
+    }
+
+    return res.json({ message: "Warden(s) notified successfully" });
+  } catch (err) {
+    console.error("❌ Error notifying warden:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+};
+
+
+export const updateComplaintStatus = async (req, res) => {
+  try {
+    const { role } = req.user;
+    if (!["warden", "chief_warden", "admin"].includes(role))
+      return res.status(403).json({ message: "Unauthorized role" });
+
+    const complaintId = req.params.id;
+    const { status, remark } = req.body;
+    const resolvedDate = status === "resolved" ? new Date() : null;
+
+    // Update complaint status in DB
+    await pool.query(
+      `UPDATE complaints SET status = ?, remark = ?, resolved_date = ? WHERE id = ?`,
+      [status || "pending", remark || null, resolvedDate, complaintId]
+    );
+
+    // Fetch updated complaint along with student info
+    const [[updated]] = await pool.query(
+      `SELECT c.id, c.category, c.description,
+          c.status, c.remark, c.resolved_date, c.created_at,
+          u.email AS student_email,
+          u.name AS student_name,
+          u.block AS student_block,
+          u.room AS student_room
+   FROM complaints c
+   JOIN users u ON c.user_id = u.id
+   WHERE c.id = ?`,
+      [complaintId]
+    );
+
+
+    // ✅ Send email to student if complaint resolved
+    if (status === "resolved") {
+      await sendMail({
+        to: updated.student_email,
+        subject: "Your Complaint Has Been Resolved",
+        html: `
+  <p>Hello ${updated.student_name},</p>
+  <p>Your complaint has been resolved with the following details:</p>
+  <ul>
+    <li><strong>Category:</strong> ${updated.category}</li>
+    <li><strong>Description:</strong> ${updated.description}</li>
+    <li><strong>Block:</strong> ${updated.student_block}</li>
+    <li><strong>Room:</strong> ${updated.student_room}</li>
+    <li><strong>Resolved on:</strong> ${new Date(updated.resolved_date).toLocaleString("en-IN", {
+          dateStyle: "medium",
+          timeStyle: "short",
+        })}</li>
+  </ul>
+  <p>Thanks,<br/>Hostel Administration</p>
+`,
+      });
+    }
+
+    return res.json(updated);
+  } catch (err) {
+    console.error("❌ Error updating complaint:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+};
+
+
+export const deleteComplaintsByMonth = async (req, res) => {
+  try {
+    let { month, year } = req.body;
+
+    if (!month || !year) {
+      return res.status(400).json({ message: "Month and Year required" });
+    }
+
+    // Ensure numeric (MySQL compares numbers, not strings)
+    month = Number(month);
+    year = Number(year);
+
+    if (isNaN(month) || isNaN(year)) {
+      return res.status(400).json({ message: "Invalid month or year" });
+    }
+
+    const sql = `
+      DELETE FROM complaints
+      WHERE MONTH(created_at) = ?
+        AND YEAR(created_at) = ?
+    `;
+
+    const [result] = await pool.query(sql, [month, year]);
+
+    return res.status(200).json({
+      message: "Complaints deleted for selected month",
+      deleted: result.affectedRows,
+    });
+
+  } catch (error) {
+    console.error("❌ Error deleting complaints by month:", error);
+    res.status(500).json({ message: "Internal Server Error" });
+  }
+};
+
+export const exportResolvedComplaintsCSV = async (req, res) => {
+  try {
+    const [rows] = await pool.query(`
+      SELECT 
+        c.id,
+        c.category,
+        c.description,
+        c.status,
+        c.remark,
+        DATE_FORMAT(c.created_at, '%d-%m-%Y %H:%i:%s') AS created_at,
+        DATE_FORMAT(c.resolved_date, '%d-%m-%Y %H:%i:%s') AS resolved_date,
+        u.email AS student_email,
+        u.block AS student_block,
+        u.room AS student_room
+      FROM complaints c
+      JOIN users u ON c.user_id = u.id
+      WHERE c.status = 'resolved'
+      ORDER BY c.resolved_date DESC
+    `);
+
+    const fields = [
+      "id",
+      "category",
+      "description",
+      "status",
+      "remark",
+      "created_at",
+      "resolved_date",
+      "student_email",
+      "student_block",
+      "student_room",
+    ];
+
+    const parser = new Parser({ fields });
+    const csv = parser.parse(rows);
+
+    res.header("Content-Type", "text/csv");
+    res.attachment("resolved_complaints.csv");
+    return res.send(csv);
+
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: "Server error generating CSV" });
   }
 };

@@ -120,7 +120,13 @@ export const sendOtp = async (req, res) => {
       await sendMail({ to: user.email, subject, html });
     } catch (mailError) {
       console.error("❌ Error sending OTP email:", mailError);
+
+      return res.status(500).json({
+        message: "Failed to send OTP email. Please try again.",
+        error: mailError.message
+      });
     }
+
 
     return res.json({
       message: "OTP sent to email",
@@ -138,7 +144,7 @@ export const sendOtp = async (req, res) => {
 // =========================================
 export const verifyOtp = async (req, res) => {
   try {
-    const { email, otp, usn, block, room } = req.body;
+    const { email, otp, block, room } = req.body;
     if (!email || !otp) return res.status(400).json({ message: "Email and OTP are required." });
 
     const [rows] = await pool.query("SELECT * FROM users WHERE email = ?", [email]);
@@ -155,26 +161,44 @@ export const verifyOtp = async (req, res) => {
     if (user.otp !== otp)
       return res.status(400).json({ message: "Invalid OTP. Please try again." });
 
-    // ✅ Update USN, Block, and Room if student
-    if (user.role === "student" && usn) {
-      await pool.query("UPDATE users SET usn = ? WHERE email = ?", [usn, email]);
-      console.log(`✅ USN updated for ${email}: ${usn}`);
+    // 🔹 Update Block & Room (ONLY for students)
+    if (user.role === "student") {
+      await pool.query(
+        "UPDATE users SET block = ?, room = ? WHERE email = ?",
+        [block || null, room || null, email]
+      );
     }
 
-    // ✅ Clear OTP fields after success
+    // 🔹 Fetch updated user (to get latest block+room)
+    const [updatedRows] = await pool.query("SELECT * FROM users WHERE email = ?", [email]);
+    const updatedUser = updatedRows[0];
+
+    // 🔹 Clear OTP
     await pool.query("UPDATE users SET otp = NULL, otp_expires_at = NULL WHERE id = ?", [user.id]);
 
-    // ✅ Generate JWT
-    const payload = { id: user.id, email: user.email, role: user.role, name: user.name };
-    const token = jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: "7d" });
+    // 🔹 Create JWT payload
+    const payload = {
+      id: updatedUser.id,
+      email: updatedUser.email,
+      role: updatedUser.role,
+      name: updatedUser.name,
+      block: updatedUser.block,
+      room: updatedUser.room,
+    };
 
-    // ✅ Respond to frontend
+    // 🔹 SIGN JWT
+    const token = jwt.sign(payload, process.env.JWT_SECRET, {
+      expiresIn: "7d",
+    });
+
     return res.json({
       token,
       user: payload,
     });
+
   } catch (err) {
     console.error("❌ Error in verifyOtp:", err);
     return res.status(500).json({ message: "Server error while verifying OTP." });
   }
 };
+

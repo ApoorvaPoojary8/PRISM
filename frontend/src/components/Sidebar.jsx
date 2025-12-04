@@ -30,11 +30,11 @@ const Sidebar = ({ role }) => {
 
       {role === "student" && (
         <>
-          <Link to="/student/dashboard">Dashboard</Link>
-          <Link to="/student/raisecomplaint">Raise Complaint</Link>
-          <Link to="/student/mycomplaints">My Complaints</Link>
-          <Link to="/student/profile">Profile</Link>
-          <Link to="/student/feedback">Feedback</Link>
+          {/* <Link to="/student/dashboard">Dashboard</Link> */}
+
+          {/* <Link to="/student/mycomplaints">My Complaints</Link> */}
+          {/* <Link to="/student/profile">Profile</Link> */}
+          {/* <Link to="/student/feedback">Feedback</Link> */}
         </>
       )}
 
@@ -43,15 +43,12 @@ const Sidebar = ({ role }) => {
           <Link to="/warden/dashboard">Dashboard</Link>
           <Link to="/warden/pending">Pending Complaints</Link>
           <Link to="/warden/resolved">Resolved Complaints</Link>
-          <Link to="/warden/feedbacks">View Feedback</Link>
         </>
       )}
 
       {role === "admin" && (
         <>
           <Link to="/admin/dashboard">Dashboard</Link>
-          <Link to="/admin/managestudents">Manage Students</Link>
-          <Link to="/admin/managewardens">Manage Wardens</Link>
           <Link to="/admin/unresolved">Unresolved Complaints</Link>
         </>
       )}

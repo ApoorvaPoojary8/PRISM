@@ -7,16 +7,17 @@ const LoginPageWithOTP = () => {
   const navigate = useNavigate();
 
   const [email, setEmail] = useState("");
-  const [usn, setUsn] = useState("");
   const [role, setRole] = useState("");
   const [block, setBlock] = useState("");
   const [room, setRoom] = useState("");
   const [showOtp, setShowOtp] = useState(false);
   const [otp, setOtp] = useState("");
   const [loading, setLoading] = useState(false);
+  const [statusMsg, setStatusMsg] = useState(""); // ✅ Inline messages
 
   const hostelBlocks = ["4G", "2G", "3G", "NANDINI", "5B", "6G"];
 
+  // Generate room numbers
   const generateRoomNumbers = () => {
     const rooms = [];
     for (let floor = 0; floor <= 3; floor++) {
@@ -33,17 +34,18 @@ const LoginPageWithOTP = () => {
   ====================================================== */
   const handleSendOtp = async () => {
     if (!email || !role) {
-      alert("Please enter your email and select a role.");
+      setStatusMsg("⚠️ Please enter your email and select a role.");
       return;
     }
 
-    if (role === "student" && (!usn || !block || !room)) {
-      alert("Please fill all student details (USN, Block, Room).");
+    if (role === "student" && (!block || !room)) {
+      setStatusMsg("⚠️ Please fill Block and Room details.");
       return;
     }
 
     try {
       setLoading(true);
+      setStatusMsg("📩 Sending OTP...");
 
       const res = await axios.post("http://localhost:5000/api/auth/send-otp", {
         email,
@@ -51,14 +53,14 @@ const LoginPageWithOTP = () => {
       });
 
       if (res.data.message === "OTP sent to email") {
-        alert(`OTP sent to ${email}`);
         setShowOtp(true);
+        setStatusMsg("✅ OTP sent! Check your email.");
       } else {
-        alert("Failed to send OTP. Please try again.");
+        setStatusMsg("❌ Failed to send OTP. Try again.");
       }
     } catch (err) {
       console.error("❌ Error sending OTP:", err);
-      alert("Server error while sending OTP.");
+      setStatusMsg("❌ Server error while sending OTP.");
     } finally {
       setLoading(false);
     }
@@ -69,41 +71,30 @@ const LoginPageWithOTP = () => {
   ====================================================== */
   const handleVerifyOtp = async () => {
     if (!otp) {
-      alert("Please enter your OTP.");
+      setStatusMsg("⚠️ Please enter your OTP.");
       return;
     }
 
     try {
       setLoading(true);
+      setStatusMsg("🔍 Verifying OTP...");
 
       const res = await axios.post("http://localhost:5000/api/auth/verify-otp", {
         email,
         otp,
-        usn,
         block,
         room,
       });
 
       if (res.data.token) {
-        alert("✅ Login successful!");
+        setStatusMsg("✅ Login successful! Redirecting...");
+        localStorage.clear();
 
-        // ✅ Step 1: Safely clear previous user data
-        localStorage.removeItem("token");
-        localStorage.removeItem("userRole");
-        localStorage.removeItem("userEmail");
-        localStorage.removeItem("loggedInUser");
-        localStorage.removeItem("studentUSN");
-        localStorage.removeItem("studentBlock");
-        localStorage.removeItem("studentRoom");
-
-        // ✅ Step 2: Store new login info
         const userRole = res.data.user.role.toLowerCase();
-
         const loggedInUser = {
           name: res.data.user.name || email.split("@")[0],
           email: res.data.user.email,
           role: userRole,
-          usn: usn || "N/A",
           block: block || "N/A",
           room: room || "N/A",
         };
@@ -113,41 +104,44 @@ const LoginPageWithOTP = () => {
         localStorage.setItem("userEmail", res.data.user.email);
         localStorage.setItem("loggedInUser", JSON.stringify(loggedInUser));
 
-        console.log("✅ Saved new user data:", loggedInUser);
-
-        // ✅ Step 3: Redirect to correct dashboard and refresh
-        if (userRole === "student") {
-          localStorage.setItem("studentUSN", usn);
-          localStorage.setItem("studentBlock", block);
-          localStorage.setItem("studentRoom", room);
-          navigate("/student/dashboard", { replace: true });
-          window.location.reload(); // ✅ refresh so ComplaintContext picks up token
-        } else if (userRole === "warden") {
-          navigate("/warden/dashboard", { replace: true });
-          window.location.reload();
-        } else if (userRole === "chief_warden" || userRole === "admin") {
-          navigate("/admin/dashboard", { replace: true });
-          window.location.reload();
-        } else {
-          alert("Unauthorized role or invalid credentials.");
-          navigate("/login", { replace: true });
-        }
+        // ✅ Redirect automatically after short delay
+        setTimeout(() => {
+          if (userRole === "student") {
+            localStorage.setItem("studentBlock", block);
+            localStorage.setItem("studentRoom", room);
+            navigate("/student/raise-complaint");
+          } else if (userRole === "warden") {
+            navigate("/warden/dashboard");
+          } else if (userRole === "chief_warden" || userRole === "admin") {
+            navigate("/admin/dashboard");
+          } else {
+            setStatusMsg("❌ Unauthorized role or invalid credentials.");
+            navigate("/login");
+          }
+        }, 1000);
       } else {
-        alert("Invalid OTP or user not found.");
+        setStatusMsg("❌ Invalid OTP or user not found.");
       }
     } catch (err) {
       console.error("❌ OTP Verification Error:", err);
-      alert("Invalid or expired OTP. Please try again.");
+      setStatusMsg("❌ Invalid or expired OTP. Try again.");
     } finally {
       setLoading(false);
     }
   };
 
   /* ======================================================
-     🖥️ RENDER
+     🖥️ RENDER + ENTER KEY SUPPORT
   ====================================================== */
+  const handleKeyPress = (e) => {
+    if (e.key === "Enter") {
+      if (!showOtp) handleSendOtp();
+      else handleVerifyOtp();
+    }
+  };
+
   return (
-    <div className="otp-container">
+    <div className="otp-container" onKeyDown={handleKeyPress} tabIndex="0">
       <div className="otp-card">
         <h2>Smart Hostel Login</h2>
 
@@ -169,13 +163,6 @@ const LoginPageWithOTP = () => {
 
             {role === "student" && (
               <>
-                <input
-                  type="text"
-                  placeholder="Enter your USN"
-                  value={usn}
-                  onChange={(e) => setUsn(e.target.value)}
-                />
-
                 <select value={block} onChange={(e) => setBlock(e.target.value)}>
                   <option value="">Select Hostel Block</option>
                   {hostelBlocks.map((b) => (
@@ -199,17 +186,6 @@ const LoginPageWithOTP = () => {
             <button onClick={handleSendOtp} disabled={loading}>
               {loading ? "Sending OTP..." : "Send OTP"}
             </button>
-
-            <p className="auth-switch">
-              New user?{" "}
-              <span
-                className="auth-link"
-                onClick={() => navigate("/signup")}
-                style={{ cursor: "pointer" }}
-              >
-                Sign Up
-              </span>
-            </p>
           </div>
         ) : (
           <div className="otp-form">
@@ -225,6 +201,9 @@ const LoginPageWithOTP = () => {
             </button>
           </div>
         )}
+
+        {/* ✅ Inline Status Message */}
+        {statusMsg && <p className="status-msg">{statusMsg}</p>}
       </div>
     </div>
   );

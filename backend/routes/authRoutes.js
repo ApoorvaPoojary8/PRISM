@@ -6,7 +6,7 @@ const router = express.Router();
 // =========================================
 // 🔹 SIGNUP (For Students, Wardens, Chief Wardens)
 // =========================================
-router.post("/signup", signupUser); 
+router.post("/signup", signupUser);
 // body: { email, usn?, role } 
 // → registers new users or redirects if already exists
 

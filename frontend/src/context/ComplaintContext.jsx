@@ -1,4 +1,3 @@
-// src/context/ComplaintContext.jsx
 import React, { createContext, useState, useEffect } from "react";
 import axios from "axios";
 
@@ -8,8 +7,9 @@ export const ComplaintProvider = ({ children }) => {
   const [complaints, setComplaints] = useState([]);
   const [token, setToken] = useState(localStorage.getItem("token"));
   const [role, setRole] = useState(localStorage.getItem("userRole"));
+  const [isReady, setIsReady] = useState(false);
 
-  // 🔹 Listen to localStorage changes (login/logout in real-time)
+  // 🔄 Listen for localStorage updates (login/logout)
   useEffect(() => {
     const handleStorageChange = () => {
       setToken(localStorage.getItem("token"));
@@ -20,18 +20,31 @@ export const ComplaintProvider = ({ children }) => {
     return () => window.removeEventListener("storage", handleStorageChange);
   }, []);
 
-  // 🔹 Fetch complaints from backend (based on role)
-  const fetchComplaints = async () => {
-    try {
-      if (!token) {
-        setComplaints([]);
-        return;
-      }
+  // Small delay so token loads properly
+  useEffect(() => {
+    const timer = setTimeout(() => setIsReady(true), 300);
+    return () => clearTimeout(timer);
+  }, []);
 
-      const url =
-        role === "student"
-          ? "http://localhost:5000/api/complaints/my"
-          : "http://localhost:5000/api/complaints";
+  // 🚀 Fetch complaints from backend — corrected fully
+  const fetchComplaints = async () => {
+    if (!token) {
+      setComplaints([]);
+      return;
+    }
+
+    try {
+      let url = "";
+
+      if (role === "student") {
+        url = "http://localhost:5000/api/complaints/my";
+      } else if (role === "warden") {
+        // ✔ Warden should get ALL complaints
+        url = "http://localhost:5000/api/complaints";
+      } else {
+        // admin / chief warden
+        url = "http://localhost:5000/api/complaints";
+      }
 
       const res = await axios.get(url, {
         headers: { Authorization: `Bearer ${token}` },
@@ -41,51 +54,50 @@ export const ComplaintProvider = ({ children }) => {
     } catch (err) {
       console.error("❌ Error fetching complaints:", err);
       if (err.response?.status === 401) {
-        // Token invalid or expired — clear data
-        localStorage.removeItem("token");
-        setComplaints([]);
+        console.warn("⚠️ Token expired or unauthorized. Please login again.");
       }
     }
   };
 
-  // 🔹 Add new complaint and refresh immediately
+  // ➕ Add complaint (student)
   const addComplaint = async (complaint) => {
+    if (!token) return;
+
     try {
       await axios.post("http://localhost:5000/api/complaints", complaint, {
         headers: { Authorization: `Bearer ${token}` },
       });
+
       await fetchComplaints();
     } catch (err) {
-      console.error("❌ Error adding complaint:", err);
-      alert("Server error while submitting complaint.");
+      console.error("❌ Error adding complaint:", err.response?.data || err);
     }
   };
 
-  // 🔹 Update complaint (feedback/status)
+  // 🔁 Update complaint (warden)
   const updateComplaint = async (id, updates) => {
     try {
       await axios.put(`http://localhost:5000/api/complaints/${id}`, updates, {
         headers: { Authorization: `Bearer ${token}` },
       });
+
       await fetchComplaints();
     } catch (err) {
       console.error("❌ Error updating complaint:", err);
     }
   };
 
-  // 🔹 Fetch whenever token or role changes
-  useEffect(() => {
-    if (!token) {
-      setComplaints([]); // ✅ Reset old complaints immediately
-      return;
-    }
-    fetchComplaints();
-  }, [token, role]);
+  // 🧹 Clear complaint state (logout)
+  const clearComplaints = () => setComplaints([]);
 
-  // 🔹 Logout cleanup (to clear context instantly)
-  const clearComplaints = () => {
-    setComplaints([]);
-  };
+  // ⏳ Fetch when token or role changes
+  useEffect(() => {
+    if (isReady && token) {
+      fetchComplaints();
+    } else if (!token) {
+      setComplaints([]);
+    }
+  }, [token, role, isReady]);
 
   return (
     <ComplaintContext.Provider

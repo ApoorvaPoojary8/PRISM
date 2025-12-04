@@ -135,3 +135,15 @@
 .auth-link:hover {
     color: #0056b3;
 }
+
+.status-msg {
+  margin-top: 10px;
+  text-align: center;
+  color: #2563eb;
+  font-weight: 500;
+  transition: all 0.3s ease;
+}
+
+.otp-container {
+  outline: none;
+}
